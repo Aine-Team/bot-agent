@@ -67,6 +67,7 @@ interface AdapterDeps {
     log?: (message: string) => void;
     logPath?: string;
     pluginRoot?: string;
+    localJadibotLimit?: number | null;
 }
 interface EngineAdapter {
     readonly engine: string;
@@ -140,6 +141,7 @@ declare class ZapoAdapter implements EngineAdapter {
     private jadibotReservations;
     private jadibotAliases;
     constructor(deps: AdapterDeps, importModule?: (path: string) => Promise<any>);
+    private localJadibotLimit;
     private emit;
     subscribe(listener: (event: {
         event: string;
@@ -251,13 +253,14 @@ declare class AgentBridge extends EventEmitter {
 declare function detectEngine(): Promise<'zapo-js' | 'wabot-aq' | null>;
 declare function createZapoContextLoader(): () => EngineContext;
 declare function createZapoContext(): Promise<EngineContext>;
-declare function createAdapter(engine?: string, deps?: AdapterDeps): Promise<EngineAdapter>;
+declare function createAdapter(engine?: string, deps?: AdapterDeps, localJadibotLimit?: number | null): Promise<EngineAdapter>;
 declare function adapterSupports(adapter: Pick<EngineAdapter, 'capabilities'>, capability: Capability | string): boolean;
 interface BotAgentOptions {
     botName?: string;
     dashboardUrl?: string;
     token?: string;
     engine?: string;
+    localJadibotLimit?: number | null;
     adapter?: EngineAdapter;
     version?: string;
     heartbeatMs?: number;

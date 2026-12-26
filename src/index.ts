@@ -55,12 +55,13 @@ export async function createZapoContext(): Promise<EngineContext> {
   return { conn, pluginManager: conn?.plugins ?? null, db: dbModule?.default ?? dbModule?.db ?? null };
 }
 
-export async function createAdapter(engine?: string, deps?: AdapterDeps): Promise<EngineAdapter> {
+export async function createAdapter(engine?: string, deps?: AdapterDeps, localJadibotLimit?: number | null): Promise<EngineAdapter> {
   if (deps) {
+    const withLimit = { ...deps, ...(localJadibotLimit !== undefined ? { localJadibotLimit } : {}) };
     const requested = String(engine || 'auto').toLowerCase();
-    if (requested === 'wabot-aq' || requested === 'wabot') return new WabotAqAdapter(deps);
-    if (requested === 'basenewmd' || requested === 'basenew-md' || requested === 'basenew-md-legacy') return new ZapoAdapter(deps);
-    if (requested === 'auto' || requested === 'zapo' || requested === 'zapo-js' || requested === 'basebaru') return new ZapoAdapter(deps);
+    if (requested === 'wabot-aq' || requested === 'wabot') return new WabotAqAdapter(withLimit);
+    if (requested === 'basenewmd' || requested === 'basenew-md' || requested === 'basenew-md-legacy') return new ZapoAdapter(withLimit);
+    if (requested === 'auto' || requested === 'zapo' || requested === 'zapo-js' || requested === 'basebaru') return new ZapoAdapter(withLimit);
     throw new Error(`Unsupported engine: ${engine}`);
   }
   const requested = String(engine || 'auto').toLowerCase();
@@ -86,7 +87,10 @@ export async function createAdapter(engine?: string, deps?: AdapterDeps): Promis
       const conn = connectionModule.getActiveClient?.() ?? null;
       return { conn, pluginManager: conn?.plugins ?? null, db: dbModule?.default ?? dbModule?.db ?? null };
     };
-    return new ZapoAdapter({ getContext });
+    return new ZapoAdapter({
+      getContext,
+      ...(localJadibotLimit !== undefined ? { localJadibotLimit } : {}),
+    });
   }
   if (detected === 'wabot-aq') {
     return new WabotAqAdapter({ getContext: () => ({ conn: (globalThis as any).conn ?? null, pluginManager: (globalThis as any).plugins ?? null, db: (globalThis as any).db ?? null }) });
@@ -103,6 +107,7 @@ export interface BotAgentOptions {
   dashboardUrl?: string;
   token?: string;
   engine?: string;
+  localJadibotLimit?: number | null;
   adapter?: EngineAdapter;
   version?: string;
   heartbeatMs?: number;
@@ -144,7 +149,7 @@ export async function startBotAgent(options: BotAgentOptions = {}): Promise<BotA
   const dashboardUrl = options.dashboardUrl || process.env.BD_DASHBOARD_URL || process.env.DASHBOARD_URL;
   if (!dashboardUrl) throw new Error('Dashboard URL wajib diisi (options.dashboardUrl atau BD_DASHBOARD_URL).');
   const botName = options.botName || process.env.BD_BOT_NAME || process.env.BOT_NAME || process.env.name || basename(process.cwd());
-  const adapter = options.adapter || await createAdapter(options.engine);
+  const adapter = options.adapter || await createAdapter(options.engine, undefined, options.localJadibotLimit);
   const bridge = new AgentBridge({
     botName,
     dashboardUrl,

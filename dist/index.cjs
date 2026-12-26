@@ -19993,9 +19993,7 @@ function settingsSchema(scope, values) {
 
 // src/adapters/zapo.ts
 var MAX_PLUGIN_BYTES = 512 * 1024;
-function localJadibotLimit() {
-  const value = process.env.BD_AGENT_LIMIT;
-  if (value === void 0 || value === "") return null;
+function parseLocalJadibotLimit(value) {
   const limit = Number(value);
   if (!Number.isSafeInteger(limit) || limit < 0 || limit > 2147483647) throw new Error("invalid_agent_limit");
   return limit;
@@ -20078,6 +20076,14 @@ var ZapoAdapter = class {
     this.jadibotReservations = /* @__PURE__ */ new Set();
     this.jadibotAliases = /* @__PURE__ */ new Map();
     this.deps = deps;
+  }
+  localJadibotLimit() {
+    if (this.deps.localJadibotLimit !== void 0) {
+      return this.deps.localJadibotLimit === null ? null : parseLocalJadibotLimit(this.deps.localJadibotLimit);
+    }
+    const value = process.env.BD_AGENT_LIMIT;
+    if (value === void 0 || value === "") return null;
+    return parseLocalJadibotLimit(value);
   }
   emit(event, payload) {
     for (const fn of this.listeners) fn({ event, payload });
@@ -20259,7 +20265,7 @@ var ZapoAdapter = class {
       }
       case "jadibot.start": {
         const manager = await this.importModule("src/utils/jadibotManager.js");
-        const limit = localJadibotLimit();
+        const limit = this.localJadibotLimit();
         const key = payload.mode === "pairing" && payload.phone ? String(payload.sessionKey || String(payload.phone).replace(/\D/g, "")) : String(payload.sessionKey || `jadibot:qr-${(0, import_node_crypto.randomBytes)(4).toString("hex")}`);
         if (this.jadibotReservations.has(key)) throw Object.assign(new Error("Sesi jadibot ini sedang disiapkan."), { code: "jadibot_pending" });
         if (limit !== null && manager.listJadibots().filter((row) => !row.primary && row.connected).length + this.jadibotReservations.size >= limit) {
@@ -20927,12 +20933,13 @@ async function createZapoContext() {
   const conn = connection?.getActiveClient?.() ?? null;
   return { conn, pluginManager: conn?.plugins ?? null, db: dbModule?.default ?? dbModule?.db ?? null };
 }
-async function createAdapter(engine, deps) {
+async function createAdapter(engine, deps, localJadibotLimit) {
   if (deps) {
+    const withLimit = { ...deps, ...localJadibotLimit !== void 0 ? { localJadibotLimit } : {} };
     const requested2 = String(engine || "auto").toLowerCase();
-    if (requested2 === "wabot-aq" || requested2 === "wabot") return new WabotAqAdapter(deps);
-    if (requested2 === "basenewmd" || requested2 === "basenew-md" || requested2 === "basenew-md-legacy") return new ZapoAdapter(deps);
-    if (requested2 === "auto" || requested2 === "zapo" || requested2 === "zapo-js" || requested2 === "basebaru") return new ZapoAdapter(deps);
+    if (requested2 === "wabot-aq" || requested2 === "wabot") return new WabotAqAdapter(withLimit);
+    if (requested2 === "basenewmd" || requested2 === "basenew-md" || requested2 === "basenew-md-legacy") return new ZapoAdapter(withLimit);
+    if (requested2 === "auto" || requested2 === "zapo" || requested2 === "zapo-js" || requested2 === "basebaru") return new ZapoAdapter(withLimit);
     throw new Error(`Unsupported engine: ${engine}`);
   }
   const requested = String(engine || "auto").toLowerCase();
@@ -20962,7 +20969,10 @@ async function createAdapter(engine, deps) {
       const conn = connectionModule.getActiveClient?.() ?? null;
       return { conn, pluginManager: conn?.plugins ?? null, db: dbModule?.default ?? dbModule?.db ?? null };
     };
-    return new ZapoAdapter({ getContext });
+    return new ZapoAdapter({
+      getContext,
+      ...localJadibotLimit !== void 0 ? { localJadibotLimit } : {}
+    });
   }
   if (detected === "wabot-aq") {
     return new WabotAqAdapter({ getContext: () => ({ conn: globalThis.conn ?? null, pluginManager: globalThis.plugins ?? null, db: globalThis.db ?? null }) });
@@ -20992,7 +21002,7 @@ async function startBotAgent(options = {}) {
   const dashboardUrl = options.dashboardUrl || process.env.BD_DASHBOARD_URL || process.env.DASHBOARD_URL;
   if (!dashboardUrl) throw new Error("Dashboard URL wajib diisi (options.dashboardUrl atau BD_DASHBOARD_URL).");
   const botName = options.botName || process.env.BD_BOT_NAME || process.env.BOT_NAME || process.env.name || (0, import_node_path4.basename)(process.cwd());
-  const adapter = options.adapter || await createAdapter(options.engine);
+  const adapter = options.adapter || await createAdapter(options.engine, void 0, options.localJadibotLimit);
   const bridge = new AgentBridge({
     botName,
     dashboardUrl,

@@ -12,6 +12,7 @@ export interface AdapterDeps {
   log?: (message: string) => void;
   logPath?: string;
   pluginRoot?: string;
+  localJadibotLimit?: number | null;
 }
 
 export interface EngineAdapter {

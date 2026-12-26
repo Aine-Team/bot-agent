@@ -3,6 +3,15 @@ import { ZapoAdapter } from '../adapters/zapo';
 
 afterEach(() => { delete process.env.BD_AGENT_LIMIT; });
 
+it('uses an explicit adapter limit from config instead of the environment', async () => {
+  process.env.BD_AGENT_LIMIT = '5';
+  let starts = 0;
+  const manager = { listJadibots: () => [{ number: '628123456789', connected: true }], startJadibotQr: async () => { starts++; return {}; }, startJadibot: async () => { starts++; return {}; } };
+  const adapter = new ZapoAdapter({ getContext: () => ({ conn: null, pluginManager: {}, db: null }), localJadibotLimit: 1 }, async () => manager);
+  await expect(adapter.execute('jadibot.start', { mode: 'qr', sessionKey: 'jadibot:qr-config-limit' })).rejects.toMatchObject({ code: 'agent_limit' });
+  expect(starts).toBe(0);
+});
+
 it('rejects new jadibot sessions when the optional local limit is full', async () => {
   process.env.BD_AGENT_LIMIT = '1';
   let starts = 0;

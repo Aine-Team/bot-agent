@@ -8,9 +8,7 @@ import type { AdapterDeps, EngineAdapter } from './types';
 
 const MAX_PLUGIN_BYTES = 512 * 1024;
 
-function localJadibotLimit() {
-  const value = process.env.BD_AGENT_LIMIT;
-  if (value === undefined || value === '') return null;
+function parseLocalJadibotLimit(value: unknown) {
   const limit = Number(value);
   if (!Number.isSafeInteger(limit) || limit < 0 || limit > 2147483647) throw new Error('invalid_agent_limit');
   return limit;
@@ -99,6 +97,15 @@ export class ZapoAdapter implements EngineAdapter {
 
   constructor(deps: AdapterDeps, private readonly importModule: (path: string) => Promise<any> = importCwd) {
     this.deps = deps;
+  }
+
+  private localJadibotLimit() {
+    if (this.deps.localJadibotLimit !== undefined) {
+      return this.deps.localJadibotLimit === null ? null : parseLocalJadibotLimit(this.deps.localJadibotLimit);
+    }
+    const value = process.env.BD_AGENT_LIMIT;
+    if (value === undefined || value === '') return null;
+    return parseLocalJadibotLimit(value);
   }
 
   private emit(event: string, payload: Record<string, unknown>) {
@@ -273,7 +280,7 @@ export class ZapoAdapter implements EngineAdapter {
       }
       case 'jadibot.start': {
         const manager = await this.importModule('src/utils/jadibotManager.js');
-        const limit = localJadibotLimit();
+        const limit = this.localJadibotLimit();
         const key = payload.mode === 'pairing' && payload.phone
           ? String(payload.sessionKey || String(payload.phone).replace(/\D/g, ''))
           : String(payload.sessionKey || `jadibot:qr-${randomBytes(4).toString('hex')}`);
