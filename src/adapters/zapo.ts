@@ -8,6 +8,14 @@ import type { AdapterDeps, EngineAdapter } from './types';
 
 const MAX_PLUGIN_BYTES = 512 * 1024;
 
+function localJadibotLimit() {
+  const value = process.env.BD_AGENT_LIMIT;
+  if (value === undefined || value === '') return null;
+  const limit = Number(value);
+  if (!Number.isSafeInteger(limit) || limit < 0 || limit > 2147483647) throw new Error('invalid_agent_limit');
+  return limit;
+}
+
 export function validatePluginFilename(name: unknown): string {
   if (
     typeof name !== 'string' ||
@@ -77,7 +85,7 @@ export class ZapoAdapter implements EngineAdapter {
     'bot.status', 'bot.metrics', 'bot.logs', 'chats.read', 'chats.send',
     'settings.read', 'settings.write', 'plugins.read', 'plugins.upload',
     'plugins.toggle', 'jadibot.qr', 'jadibot.pairing', 'jadibot.list',
-    'jadibot.stop', 'usage.report',
+    'jadibot.stop', 'group.join', 'usage.report',
   ];
   private deps: AdapterDeps;
   private listeners = new Set<(event: { event: string; payload: Record<string, unknown> }) => void>();
@@ -86,8 +94,10 @@ export class ZapoAdapter implements EngineAdapter {
   private stopHooks: Array<() => void> = [];
   private usageTimer?: NodeJS.Timeout;
   private originals?: { log: typeof console.log; error: typeof console.error; warn: typeof console.warn };
+  private jadibotReservations = new Set<string>();
+  private jadibotAliases = new Map<string, string>();
 
-  constructor(deps: AdapterDeps) {
+  constructor(deps: AdapterDeps, private readonly importModule: (path: string) => Promise<any> = importCwd) {
     this.deps = deps;
   }
 
@@ -244,36 +254,124 @@ export class ZapoAdapter implements EngineAdapter {
       }
       case 'plugins.upload':
         return this.uploadPlugin(pluginManager, payload);
+      case 'group.join':
+        return this.joinGroup(conn, db, payload);
       case 'jadibot.list':
         return this.jadibots();
       case 'jadibot.stop': {
-        const manager = await importCwd('src/utils/jadibotManager.js');
-        return manager.stopJadibotSession(String(payload.sessionKey || payload.number || ''));
+        const manager = await this.importModule('src/utils/jadibotManager.js');
+        const key = String(payload.sessionKey || payload.number || '');
+        const digits = String(payload.number || '').replace(/\D/g, '');
+        const candidates = [key, digits ? `jadibot:${digits}` : null, this.jadibotAliases.get(key)]
+          .filter((candidate): candidate is string => Boolean(candidate));
+        let stopped = false;
+        for (const candidate of new Set(candidates)) {
+          if (await manager.stopJadibotSession(candidate)) { stopped = true; break; }
+        }
+        if (stopped) this.jadibotReservations.delete(key);
+        return stopped;
       }
       case 'jadibot.start': {
-        const manager = await importCwd('src/utils/jadibotManager.js');
-        const key = String(payload.sessionKey || `jadibot:qr-${randomBytes(4).toString('hex')}`);
-        const forward = (type: string, data: Record<string, unknown> = {}) => this.emit('jadibot', { sessionKey: key, type, ...data });
-        if (payload.mode === 'pairing') {
-          if (!payload.phone) throw new Error('phone_required');
-          const result = await manager.startJadibot(payload.phone, payload.ownerJid || '', pluginManager, {
-            onPairingCode: (code: string) => forward('pairing', { code }),
-            onPairingError: (reason: unknown) => forward('failed', { reason: String(reason) }),
-            onOpen: (number: string, jid: string) => forward('open', { number, jid }),
-          });
-          return { sessionKey: key, ...result };
+        const manager = await this.importModule('src/utils/jadibotManager.js');
+        const limit = localJadibotLimit();
+        const key = payload.mode === 'pairing' && payload.phone
+          ? String(payload.sessionKey || String(payload.phone).replace(/\D/g, ''))
+          : String(payload.sessionKey || `jadibot:qr-${randomBytes(4).toString('hex')}`);
+        if (this.jadibotReservations.has(key)) throw Object.assign(new Error('Sesi jadibot ini sedang disiapkan.'), { code: 'jadibot_pending' });
+        if (limit !== null && manager.listJadibots().filter((row: any) => !row.primary && row.connected).length + this.jadibotReservations.size >= limit) {
+          throw Object.assign(new Error(`Batas jadibot lokal tercapai (${limit}).`), { code: 'agent_limit' });
         }
-        const result = await manager.startJadibotQr(key, payload.ownerJid || '', pluginManager, {
-          onQr: (sessionKey: string, qr: string) => forward('qr', { sessionKey, qr }),
+        this.jadibotReservations.add(key);
+        const forward = (type: string, data: Record<string, unknown> = {}) => {
+          const number = String(data.number || '').replace(/\D/g, '');
+          if (type === 'open' && number) {
+            const actualKey = `jadibot:${number}`;
+            if (actualKey !== key) this.jadibotAliases.set(actualKey, key);
+          }
+          if (type === 'open' || type === 'failed' || type === 'stopped' || type === 'timeout' || type === 'duplicate') {
+            this.jadibotReservations.delete(key);
+          }
+          this.emit('jadibot', { ...data, sessionKey: key, type });
+        };
+        const callbacks = {
           onPairingCode: (code: string) => forward('pairing', { code }),
           onPairingError: (reason: unknown) => forward('failed', { reason: String(reason) }),
+          onPairingTimeout: () => forward('timeout', { reason: 'timeout' }),
+          onLogout: (_number: string, reason?: unknown) => forward('stopped', { reason: String(reason || '') }),
           onOpen: (number: string, jid: string) => forward('open', { number, jid }),
-        });
-        return { sessionKey: key, ...result };
+        };
+        if (payload.mode === 'pairing') {
+          if (!payload.phone) throw new Error('phone_required');
+          let result;
+          try { result = await manager.startJadibot(payload.phone, payload.ownerJid || '', pluginManager, callbacks); }
+          catch (error) { this.jadibotReservations.delete(key); throw error; }
+          return { sessionKey: key, number: result.number || String(payload.phone), status: result.client?.getState?.()?.connected ? 'connected' : 'pairing' };
+        }
+        try {
+          await manager.startJadibotQr(key, payload.ownerJid || '', pluginManager, {
+            ...callbacks,
+            onQr: (_sessionKey: string, qr: string) => forward('qr', { qr }),
+          });
+        } catch (error) { this.jadibotReservations.delete(key); throw error; }
+        return { sessionKey: key, status: 'pairing' };
       }
       default:
         throw new Error(`unsupported_command:${command}`);
     }
+  }
+
+  private async joinGroup(conn: any, db: any, payload: Record<string, unknown>) {
+    const code = typeof payload.inviteCode === 'string' ? payload.inviteCode.trim() : '';
+    if (!/^[A-Za-z0-9]{20,24}$/.test(code)) throw new Error('invalid_invite_code');
+    const group = conn?.group;
+    if (!group) throw new Error('unsupported_capability: group.join');
+
+    let inviteInfo: any = null;
+    if (typeof group.queryGroupInviteInfo === 'function') {
+      try {
+        inviteInfo = await group.queryGroupInviteInfo(code);
+      } catch (error) {
+        throw new Error(`group_invite_invalid: ${(error as Error)?.message || error}`);
+      }
+    }
+
+    let result: any;
+    let pending = false;
+    if (typeof group.joinGroupViaLink === 'function') {
+      result = await group.joinGroupViaLink(code);
+      pending = result?.status === 'pending';
+    } else if (typeof group.joinGroupViaInvite === 'function') {
+      try {
+        result = await group.joinGroupViaInvite(code);
+      } catch (error) {
+        if (/expected <group> node/i.test((error as Error)?.message || '') && inviteInfo?.jid) {
+          result = inviteInfo;
+          pending = true;
+        } else {
+          throw error;
+        }
+      }
+    } else {
+      throw new Error('unsupported_capability: group.join');
+    }
+
+    const groupJid = result?.groupJid || result?.jid || (typeof result === 'string' ? result : null);
+    if (!groupJid) throw new Error('group_join_failed');
+    const days = Number(payload.durationDays);
+    if (Number.isInteger(days) && days >= 1 && days <= 365 && db?.chats?.ensure && db?.chats?.update) {
+      try {
+        await db.chats.ensure(groupJid, { jid: groupJid, isBanned: false });
+        if (pending) await db.chats.update(groupJid, { pendingRentalDays: days });
+        else await db.chats.update(groupJid, { expired: Date.now() + days * 86_400_000, isBanned: false, pendingRentalDays: 0 });
+      } catch {
+        // Joining succeeded; the bot-specific rental metadata is best-effort.
+      }
+    }
+    return {
+      status: pending ? 'pending' : 'joined',
+      groupJid: String(groupJid),
+      groupName: inviteInfo?.subject || null,
+    };
   }
 
   private async writeSettings(db: any, conn: any, payload: Record<string, unknown>) {
@@ -378,8 +476,12 @@ export class ZapoAdapter implements EngineAdapter {
 
   private async jadibots() {
     try {
-      const manager = await importCwd('src/utils/jadibotManager.js');
-      return manager.listJadibots().map(({ client, ...row }: any) => ({ ...row, connected: Boolean(row.connected) }));
+      const manager = await this.importModule('src/utils/jadibotManager.js');
+      return manager.listJadibots().map(({ client, ...row }: any) => ({
+        ...row,
+        sessionKey: this.jadibotAliases.get(String(row.sessionKey)) || row.sessionKey,
+        connected: Boolean(row.connected),
+      }));
     } catch (error) {
       throw new Error(`unsupported_capability: jadibot.list (${(error as Error).message})`);
     }

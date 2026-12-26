@@ -15,6 +15,7 @@ export const CAPABILITIES = [
   'jadibot.pairing',
   'jadibot.list',
   'jadibot.stop',
+  'group.join',
   'usage.report',
 ] as const;
 
@@ -38,6 +39,7 @@ export const AGENT_COMMANDS = [
   'jadibot.start',
   'jadibot.stop',
   'jadibot.list',
+  'group.join',
   'usage.drain',
 ] as const;
 export type AgentCommand = (typeof AGENT_COMMANDS)[number];
@@ -114,6 +116,8 @@ export function commandCapability(command: AgentCommand): Capability {
     case 'jadibot.stop':
     case 'jadibot.list':
       return 'jadibot.list';
+    case 'group.join':
+      return 'group.join';
     case 'usage.drain':
       return 'usage.report';
   }

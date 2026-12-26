@@ -16,10 +16,11 @@ declare const capabilitySchema: z.ZodEnum<{
     "jadibot.pairing": "jadibot.pairing";
     "jadibot.list": "jadibot.list";
     "jadibot.stop": "jadibot.stop";
+    "group.join": "group.join";
     "usage.report": "usage.report";
 }>;
 type Capability = z.infer<typeof capabilitySchema>;
-declare const AGENT_COMMANDS: readonly ["status", "metrics", "logs", "chats.threads", "chats.messages", "chats.send", "chats.reaction", "chats.media", "settings.read", "settings.write", "plugins.read", "plugins.upload", "plugins.toggle", "jadibot.start", "jadibot.stop", "jadibot.list", "usage.drain"];
+declare const AGENT_COMMANDS: readonly ["status", "metrics", "logs", "chats.threads", "chats.messages", "chats.send", "chats.reaction", "chats.media", "settings.read", "settings.write", "plugins.read", "plugins.upload", "plugins.toggle", "jadibot.start", "jadibot.stop", "jadibot.list", "group.join", "usage.drain"];
 type AgentCommand = (typeof AGENT_COMMANDS)[number];
 interface ThreadDto {
     jid: string;
@@ -126,6 +127,7 @@ interface StoredMessage {
 declare function validatePluginFilename(name: unknown): string;
 declare function resolvePluginPath(root: string, filename: unknown): string;
 declare class ZapoAdapter implements EngineAdapter {
+    private readonly importModule;
     readonly engine = "zapo-js";
     readonly capabilities: readonly Capability[];
     private deps;
@@ -135,7 +137,9 @@ declare class ZapoAdapter implements EngineAdapter {
     private stopHooks;
     private usageTimer?;
     private originals?;
-    constructor(deps: AdapterDeps);
+    private jadibotReservations;
+    private jadibotAliases;
+    constructor(deps: AdapterDeps, importModule?: (path: string) => Promise<any>);
     private emit;
     subscribe(listener: (event: {
         event: string;
@@ -152,6 +156,7 @@ declare class ZapoAdapter implements EngineAdapter {
     }>;
     getStatusPayload(): Promise<Record<string, unknown>>;
     execute(command: AgentCommand, payload: Record<string, unknown>): Promise<unknown>;
+    private joinGroup;
     private writeSettings;
     private uploadPlugin;
     private readMailbox;
